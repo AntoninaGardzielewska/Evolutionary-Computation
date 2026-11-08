@@ -108,5 +108,6 @@ def build_report(results_by_instance: dict[str, dict[str, dict]]) -> str:
         lines.append("")
     return "\n".join(lines)
 
+
 if __name__ == "__main__":
     print(read_file("../data/TSPA.csv"))

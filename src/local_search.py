@@ -2,6 +2,7 @@ import random
 from typing import Literal
 
 from src.base_solver import BaseSolver
+from src.delta_list_search import DeltaListSearch
 
 
 class LocalSearch(BaseSolver):
@@ -11,7 +12,7 @@ class LocalSearch(BaseSolver):
         self,
         distances: list[list[int]],
         costs: list[int],
-        search_type: Literal["steepest", "greedy"],
+        search_type: Literal["steepest", "greedy", "delta-list"],
         intra_route_move: Literal["nodes", "edges"],
         starting_solution: Literal["random", "greedy"],
         greedy_solver: BaseSolver | None = None,
@@ -19,7 +20,7 @@ class LocalSearch(BaseSolver):
         candidate_list_size: int | None = None,
     ):
         super().__init__(distances, costs)
-        if search_type not in ("steepest", "greedy"):
+        if search_type not in ("steepest", "greedy", "delta-list"):
             raise ValueError(f"Unsupported local search type: {search_type}")
         if intra_route_move not in ("nodes", "edges"):
             raise ValueError(f"Unsupported intra-route move: {intra_route_move}")
@@ -54,6 +55,9 @@ class LocalSearch(BaseSolver):
             if self.greedy_solver is None:
                 raise RuntimeError("Greedy starting solver was not configured")
             cycle = self.greedy_solver.generate_cycle(init_point)
+
+        if self.search_type == "delta-list":
+            return DeltaListSearch(self).run(cycle)
 
         while True:
             moves = self._get_moves(cycle)

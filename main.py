@@ -46,6 +46,14 @@ CONSTRUCTION_METHODS = [
 # None means the full neighborhood; an integer enables candidate moves.
 LOCAL_SEARCH_METHODS = [
     # ("LocalSearch-steepest-edges-random", "steepest", "edges", "random", None),
+    # ("LocalSearch-delta-list-edges-random", "delta-list", "edges", "random", None),
+    (
+        "LocalSearch-delta-list-edges-random-candidates-10",
+        "delta-list",
+        "edges",
+        "random",
+        10,
+    ),
     (
         "LocalSearch-steepest-edges-random-candidates-10",
         "steepest",
@@ -115,15 +123,17 @@ def run_experiment() -> str:
                 key=lambda name: available_greedy_starts[name][2]["average"],
             )
             greedy_class, greedy_kwargs, _ = available_greedy_starts[greedy_method]
-            default_greedy_solver = greedy_class(
-                distances, costs, **greedy_kwargs
-            )
+            default_greedy_solver = greedy_class(distances, costs, **greedy_kwargs)
         else:
             default_greedy_solver = GreedyCycle(distances, costs)
 
-        for method, search_type, move_type, starting_solution, candidate_list_size in (
-            LOCAL_SEARCH_METHODS
-        ):
+        for (
+            method,
+            search_type,
+            move_type,
+            starting_solution,
+            candidate_list_size,
+        ) in LOCAL_SEARCH_METHODS:
             solver = LocalSearch(
                 distances,
                 costs,
