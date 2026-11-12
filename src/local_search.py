@@ -56,6 +56,11 @@ class LocalSearch(BaseSolver):
                 raise RuntimeError("Greedy starting solver was not configured")
             cycle = self.greedy_solver.generate_cycle(init_point)
 
+        return self.improve_cycle(cycle)
+
+    def improve_cycle(self, initial_cycle: list[int]) -> list[int]:
+        """Return a locally optimal copy of an existing cycle."""
+        cycle = list(initial_cycle)
         if self.search_type == "delta-list":
             return DeltaListSearch(self).run(cycle)
 

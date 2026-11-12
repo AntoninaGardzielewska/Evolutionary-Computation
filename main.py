@@ -4,6 +4,7 @@ from pathlib import Path
 from src.greedy_cycle import GreedyCycle
 from src.greedy_regret import Greedy2RegretAnyPosition, Greedy2RegretCycle
 from src.local_search import LocalSearch
+from src.multi_start_search import IteratedLocalSearch, MultipleStartLocalSearch
 from src.nearest_neighbor_any import NearestNeighborAnyPosition
 from src.nearest_neighbor_end import NearestNeighborEndPosition
 from src.random_solution import Random
@@ -14,6 +15,12 @@ logger = logging.getLogger(__name__)
 
 WEIGHTS = (1.0, 1.0)
 RUNS = 200
+MULTI_START_RUNS = 20
+MULTI_START_ITERATIONS = 400
+# Set either flag to False to skip that method's results and plots.
+# ILS still runs MSLS as a timing reference when RUN_MSLS is False.
+RUN_MSLS = True
+RUN_ILS = True
 BASE_DIR = Path(__file__).resolve().parent
 
 AVAILABLE_CONSTRUCTION_SOLVERS = {
@@ -30,7 +37,6 @@ AVAILABLE_CONSTRUCTION_SOLVERS = {
     "Greedy2RegretCycleWeighted": (Greedy2RegretCycle, {"weights": WEIGHTS}),
 }
 
-# Uncomment construction method names here when you want to include them.
 CONSTRUCTION_METHODS = [
     # "Random",
     # "NearestNeighborEndPosition",
@@ -46,21 +52,21 @@ CONSTRUCTION_METHODS = [
 # None means the full neighborhood; an integer enables candidate moves.
 LOCAL_SEARCH_METHODS = [
     # ("LocalSearch-steepest-edges-random", "steepest", "edges", "random", None),
-    # ("LocalSearch-delta-list-edges-random", "delta-list", "edges", "random", None),
-    (
-        "LocalSearch-delta-list-edges-random-candidates-10",
-        "delta-list",
-        "edges",
-        "random",
-        10,
-    ),
-    (
-        "LocalSearch-steepest-edges-random-candidates-10",
-        "steepest",
-        "edges",
-        "random",
-        10,
-    ),
+    ("LocalSearch-delta-list-edges-random", "delta-list", "edges", "random", None),
+    # (
+    #     "LocalSearch-delta-list-edges-random-candidates-10",
+    #     "delta-list",
+    #     "edges",
+    #     "random",
+    #     10,
+    # ),
+    # (
+    #     "LocalSearch-steepest-edges-random-candidates-10",
+    #     "steepest",
+    #     "edges",
+    #     "random",
+    #     10,
+    # ),
     # ("LocalSearch-steepest-edges-random-candidates-5", "steepest", "edges", "random", 5),
     # ("LocalSearch-steepest-edges-random-candidates-15", "steepest", "edges", "random", 15),
     # ("LocalSearch-steepest-nodes-random-candidates-10", "steepest", "nodes", "random", 10),
@@ -74,7 +80,7 @@ def run_solver(solver, runs: int = RUNS, progress_label: str = "") -> dict:
         logger.info("%s: completed %d/%d runs", progress_label, completed, total)
 
     result = solver.get_statistics(runs, progress_callback=log_progress)
-    return {
+    result_data = {
         "min": result.min,
         "max": result.max,
         "average": result.average,
@@ -83,6 +89,9 @@ def run_solver(solver, runs: int = RUNS, progress_label: str = "") -> dict:
         "max_time": result.max_time,
         "average_time": result.average_time,
     }
+    if result.average_local_search_runs is not None:
+        result_data["average_local_search_runs"] = result.average_local_search_runs
+    return result_data
 
 
 def run_experiment() -> str:
@@ -155,6 +164,64 @@ def run_experiment() -> str:
                 result["average_time"],
             )
 
+        msls_result = None
+        if RUN_MSLS or RUN_ILS:
+            msls = MultipleStartLocalSearch(
+                distances,
+                costs,
+                iterations=MULTI_START_ITERATIONS,
+                progress_callback=lambda run_number, completed, total, best_cost: logger.info(
+                    "%s / MSLS run %d/%d: %d/%d starts; current best objective %d",
+                    instance_name,
+                    run_number,
+                    MULTI_START_RUNS,
+                    completed,
+                    total,
+                    best_cost,
+                ),
+            )
+            msls_result = run_solver(
+                msls,
+                runs=MULTI_START_RUNS,
+                progress_label=f"{instance_name} / MSLS",
+            )
+            if RUN_MSLS:
+                instance_results["MSLS"] = msls_result
+
+        if RUN_ILS:
+            if msls_result is None:
+                raise RuntimeError("ILS requires an MSLS timing reference")
+            ils = IteratedLocalSearch(
+                distances,
+                costs,
+                time_limit=msls_result["average_time"],
+                progress_callback=lambda run_number, completed, best_cost: logger.info(
+                    "%s / ILS run %d/%d: %d local searches; current best objective %d",
+                    instance_name,
+                    run_number,
+                    MULTI_START_RUNS,
+                    completed,
+                    best_cost,
+                ),
+            )
+            instance_results["ILS"] = run_solver(
+                ils,
+                runs=MULTI_START_RUNS,
+                progress_label=f"{instance_name} / ILS",
+            )
+
+        for method in ("MSLS", "ILS"):
+            if method not in instance_results:
+                continue
+            result = instance_results[method]
+            logger.info(
+                "%s / %s: average objective %.1f, average runtime %.4f s",
+                instance_name,
+                method,
+                result["average"],
+                result["average_time"],
+            )
+
         results_by_instance[instance_name] = instance_results
 
         for method, result in instance_results.items():
@@ -175,7 +242,6 @@ def run_experiment() -> str:
     print(report)
     logger.info("Report saved to %s", report_path)
     return report
-
 
 if __name__ == "__main__":
     logging.basicConfig(

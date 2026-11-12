@@ -13,6 +13,7 @@ class Result:
     min_time: float = 0.0
     max_time: float = 0.0
     average_time: float = 0.0
+    average_local_search_runs: float | None = None
 
 
 @dataclass
@@ -98,6 +99,50 @@ def build_report(results_by_instance: dict[str, dict[str, dict]]) -> str:
     lines += _table(
         results_by_instance, "average_time", "Running time (s) - average:", ".4f"
     )
+    ils_results = {
+        instance: {
+            method: result
+            for method, result in methods.items()
+            if result.get("average_local_search_runs") is not None
+        }
+        for instance, methods in results_by_instance.items()
+    }
+    if any(ils_results.values()):
+        lines += _table(
+            ils_results,
+            "average_local_search_runs",
+            "ILS - average number of basic local-search runs:",
+            ".1f",
+        )
+    lines.append(
+        "Best construction heuristic and local-search version " "(by average objective)"
+    )
+    lines.append("")
+    for instance, methods in results_by_instance.items():
+        lines.append(f"**{instance}**")
+        lines.append("")
+        categories = {
+            "Construction": [
+                method
+                for method in methods
+                if method not in ("MSLS", "ILS")
+                and not method.startswith("LocalSearch-")
+            ],
+            "Local search": [
+                method for method in methods if method.startswith("LocalSearch-")
+            ],
+        }
+        for category, candidates in categories.items():
+            if not candidates:
+                continue
+            best_method = min(candidates, key=lambda method: methods[method]["average"])
+            best_result = methods[best_method]
+            lines.append(
+                f"- {category}: {best_method} "
+                f"(average {best_result['average']:.1f}, "
+                f"best {best_result['min']})"
+            )
+        lines.append("")
     lines.append("Best cycles")
     lines.append("")
     for instance, methods in results_by_instance.items():
