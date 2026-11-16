@@ -12,19 +12,24 @@ class _GreedyRegret(BaseSolver):
         self.weights = weights
 
     def generate_cycle(self, init_point: int) -> list[int]:
-        d, c = self.distances, self.costs
         cycle = [init_point]
-        unvisited = set(range(self.n)) - {init_point}
 
         if self.closed_cycle:
+            d, c = self.distances, self.costs
+            unvisited = set(range(self.n)) - {init_point}
             second = min(
                 unvisited,
                 key=lambda v: 2 * d[init_point][v] + c[v],
             )
             cycle.append(second)
-            unvisited.remove(second)
+        return self.repair_cycle(cycle, self.cycle_length)
 
-        while len(cycle) < self.cycle_length:
+    def repair_cycle(self, initial_cycle: list[int], target_size: int) -> list[int]:
+        d, c = self.distances, self.costs
+        cycle = list(initial_cycle)
+        unvisited = set(range(self.n)) - set(cycle)
+
+        while len(cycle) < target_size:
             best_key, best_v, best_pos = None, None, None
 
             for v in unvisited:
@@ -44,7 +49,7 @@ class _GreedyRegret(BaseSolver):
 
                 options.sort()
                 best_change, position = options[0]
-                regret = options[1][0] - best_change
+                regret = options[1][0] - best_change if len(options) > 1 else 0
                 if self.weights is None:
                     score = regret
                 else:

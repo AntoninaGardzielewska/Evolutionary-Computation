@@ -3,6 +3,7 @@ from pathlib import Path
 
 from src.greedy_cycle import GreedyCycle
 from src.greedy_regret import Greedy2RegretAnyPosition, Greedy2RegretCycle
+from src.large_neighborhood_search import LargeNeighborhoodSearch
 from src.local_search import LocalSearch
 from src.multi_start_search import IteratedLocalSearch, MultipleStartLocalSearch
 from src.nearest_neighbor_any import NearestNeighborAnyPosition
@@ -21,6 +22,14 @@ MULTI_START_ITERATIONS = 400
 # ILS still runs MSLS as a timing reference when RUN_MSLS is False.
 RUN_MSLS = True
 RUN_ILS = True
+RUN_LNS = True
+LNS_RUNS = 20
+LNS_DESTROY_OPERATORS = (
+    ("random-nodes", "random-nodes"),
+    ("single-subpath", "single-subpath"),
+    ("multiple-subpaths", "multiple-subpaths"),
+)
+LNS_LOCAL_SEARCH_OPTIONS = (False, True)
 BASE_DIR = Path(__file__).resolve().parent
 
 AVAILABLE_CONSTRUCTION_SOLVERS = {
@@ -91,6 +100,10 @@ def run_solver(solver, runs: int = RUNS, progress_label: str = "") -> dict:
     }
     if result.average_local_search_runs is not None:
         result_data["average_local_search_runs"] = result.average_local_search_runs
+    if result.average_main_loop_iterations is not None:
+        result_data["average_main_loop_iterations"] = (
+            result.average_main_loop_iterations
+        )
     return result_data
 
 
@@ -165,7 +178,7 @@ def run_experiment() -> str:
             )
 
         msls_result = None
-        if RUN_MSLS or RUN_ILS:
+        if RUN_MSLS or RUN_ILS or RUN_LNS:
             msls = MultipleStartLocalSearch(
                 distances,
                 costs,
@@ -209,6 +222,66 @@ def run_experiment() -> str:
                 runs=MULTI_START_RUNS,
                 progress_label=f"{instance_name} / ILS",
             )
+
+        if RUN_LNS:
+            if msls_result is None:
+                raise RuntimeError("LNS requires an MSLS timing reference")
+            compatible_greedy_starts = {
+                method: configuration
+                for method, configuration in construction_results.items()
+                if callable(getattr(configuration[0], "repair_cycle", None))
+            }
+            if compatible_greedy_starts:
+                repair_method = min(
+                    compatible_greedy_starts,
+                    key=lambda name: compatible_greedy_starts[name][2]["average"],
+                )
+                repair_class, repair_kwargs, _ = compatible_greedy_starts[
+                    repair_method
+                ]
+                repair_solver = repair_class(distances, costs, **repair_kwargs)
+            else:
+                repair_method = "Greedy2RegretCycle"
+                repair_solver = Greedy2RegretCycle(distances, costs)
+
+            for operator_name, destroy_operator in LNS_DESTROY_OPERATORS:
+                for use_local_search in LNS_LOCAL_SEARCH_OPTIONS:
+                    method = f"LNS-{operator_name}"
+                    if use_local_search:
+                        method += "-local-search"
+                    solver = LargeNeighborhoodSearch(
+                        distances,
+                        costs,
+                        time_limit=msls_result["average_time"],
+                        destroy_operator=destroy_operator,
+                        use_local_search=use_local_search,
+                        repair_solver=repair_solver,
+                        progress_callback=lambda run_number, iterations, best_cost: logger.info(
+                            "%s / LNS run %d/%d: %d iterations; current best objective %d",
+                            instance_name,
+                            run_number,
+                            LNS_RUNS,
+                            iterations,
+                            best_cost,
+                        ),
+                    )
+                    result = run_solver(
+                        solver,
+                        runs=LNS_RUNS,
+                        progress_label=f"{instance_name} / {method}",
+                    )
+                    result["repair_heuristic"] = repair_method
+                    instance_results[method] = result
+                    logger.info(
+                        "%s / %s (repair: %s): average objective %.1f, "
+                        "average runtime %.4f s, average iterations %.1f",
+                        instance_name,
+                        method,
+                        repair_method,
+                        result["average"],
+                        result["average_time"],
+                        result["average_main_loop_iterations"],
+                    )
 
         for method in ("MSLS", "ILS"):
             if method not in instance_results:

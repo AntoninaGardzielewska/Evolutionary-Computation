@@ -14,6 +14,7 @@ class Result:
     max_time: float = 0.0
     average_time: float = 0.0
     average_local_search_runs: float | None = None
+    average_main_loop_iterations: float | None = None
 
 
 @dataclass
@@ -114,8 +115,33 @@ def build_report(results_by_instance: dict[str, dict[str, dict]]) -> str:
             "ILS - average number of basic local-search runs:",
             ".1f",
         )
+    lns_results = {
+        instance: {
+            method: result
+            for method, result in methods.items()
+            if result.get("average_main_loop_iterations") is not None
+        }
+        for instance, methods in results_by_instance.items()
+    }
+    if any(lns_results.values()):
+        lines += _table(
+            lns_results,
+            "average_main_loop_iterations",
+            "LNS - average number of main-loop iterations:",
+            ".1f",
+        )
+        repair_heuristics = sorted(
+            {
+                result["repair_heuristic"]
+                for methods in lns_results.values()
+                for result in methods.values()
+                if "repair_heuristic" in result
+            }
+        )
+        repair_description = ", ".join(repair_heuristics) or "2-regret cycle insertion"
+
     lines.append(
-        "Best construction heuristic and local-search version " "(by average objective)"
+        "Best construction, local-search, and LNS versions (by average objective)"
     )
     lines.append("")
     for instance, methods in results_by_instance.items():
@@ -127,9 +153,13 @@ def build_report(results_by_instance: dict[str, dict[str, dict]]) -> str:
                 for method in methods
                 if method not in ("MSLS", "ILS")
                 and not method.startswith("LocalSearch-")
+                and not method.startswith("LNS-")
             ],
             "Local search": [
                 method for method in methods if method.startswith("LocalSearch-")
+            ],
+            "Large neighborhood search": [
+                method for method in methods if method.startswith("LNS-")
             ],
         }
         for category, candidates in categories.items():

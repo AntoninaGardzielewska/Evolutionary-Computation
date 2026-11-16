@@ -11,10 +11,13 @@ class GreedyCycle(BaseSolver):
 
         # the 2-node cycle uses the edge twice (there and back)
         second = min(unvisited, key=lambda v: 2 * d[init_point][v] + c[v])
-        cycle = [init_point, second]
-        unvisited.remove(second)
+        return self.repair_cycle([init_point, second], self.cycle_length)
 
-        while len(cycle) < self.cycle_length:
+    def repair_cycle(self, initial_cycle: list[int], target_size: int) -> list[int]:
+        d, c = self.distances, self.costs
+        cycle = list(initial_cycle)
+        unvisited = set(range(self.n)) - set(cycle)
+        while len(cycle) < target_size:
             best_delta, best_v, best_pos = None, None, None
             size = len(cycle)
             for v in unvisited:
