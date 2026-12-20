@@ -1,99 +1,120 @@
+import argparse
+import json
 import logging
+from dataclasses import asdict
 from pathlib import Path
 
-from src.global_convexity import generate_local_optima, plot_global_convexity
-from src.multi_start_search import IteratedLocalSearch, MultipleStartLocalSearch
+from src.hybrid_evolutionary import (
+    HybridEvolutionaryAlgorithm,
+    RecombinationOperator,
+)
 from src.utils import build_distance_matrix, read_file
 
 logger = logging.getLogger(__name__)
 
-MULTI_START_RUNS = 2
-MULTI_START_ITERATIONS = 400
-GLOBAL_CONVEXITY_RUNS = 1000
+HYBRID_RUNS = 200
 BASE_DIR = Path(__file__).resolve().parent
+ALGORITHM_VARIANTS: tuple[tuple[str, RecombinationOperator, bool], ...] = (
+    ("Hybrid-operator-1", "common-subpaths", True),
+    ("Hybrid-operator-2-local-search", "preserve-parent-order", True),
+    ("Hybrid-operator-2-no-local-search", "preserve-parent-order", False),
+)
 
 
-def run_experiment() -> None:
+def run_experiment(time_limit: float, runs: int = HYBRID_RUNS) -> None:
+    if time_limit <= 0:
+        raise ValueError("The per-run time limit must be positive")
+    if runs < 1:
+        raise ValueError("The number of runs must be positive")
+
     output_dir = BASE_DIR / "results"
     output_dir.mkdir(parents=True, exist_ok=True)
+    results_by_instance = {}
 
     for instance_name in ("TSPA", "TSPB"):
-        logger.info("Starting global convexity test for %s", instance_name)
         points = read_file(BASE_DIR / "data" / f"{instance_name}.csv")
         distances = build_distance_matrix(points)
         costs = [point.cost for point in points]
+        results_by_instance[instance_name] = {}
 
-        msls = MultipleStartLocalSearch(
-            distances,
-            costs,
-            iterations=MULTI_START_ITERATIONS,
-            progress_callback=lambda run_number, completed, total, best_cost: logger.info(
-                "%s / MSLS run %d/%d: %d/%d starts; current best objective %d",
+        for variant_name, operator, use_local_search in ALGORITHM_VARIANTS:
+            logger.info(
+                "Starting %s on %s (%d runs, %.4f seconds per run)",
+                variant_name,
                 instance_name,
-                run_number,
-                MULTI_START_RUNS,
-                completed,
-                total,
-                best_cost,
-            ),
-        )
-        msls_result = msls.get_statistics(
-            MULTI_START_RUNS,
-            progress_callback=lambda completed, total: logger.info(
-                "%s / MSLS timing runs: %d/%d", instance_name, completed, total
-            ),
-        )
-        logger.info(
-            "%s / MSLS average runtime: %.4f s",
-            instance_name,
-            msls_result.average_time,
-        )
-
-        ils = IteratedLocalSearch(
-            distances,
-            costs,
-            time_limit=msls_result.average_time,
-            progress_callback=lambda run_number, completed, best_cost: logger.info(
-                "%s / ILS run %d/%d: %d local searches; current best objective %d",
+                runs,
+                time_limit,
+            )
+            solver = HybridEvolutionaryAlgorithm(
+                distances,
+                costs,
+                time_limit=time_limit,
+                recombination_operator=operator,
+                use_local_search=use_local_search,
+                progress_callback=lambda run_number, iterations, best_cost: logger.info(
+                    "%s / %s run %d: %d generations; best objective %d",
+                    instance_name,
+                    variant_name,
+                    run_number,
+                    iterations,
+                    best_cost,
+                ),
+            )
+            result = solver.get_statistics(
+                runs,
+                progress_callback=lambda completed, total: logger.info(
+                    "%s / %s runs: %d/%d",
+                    instance_name,
+                    variant_name,
+                    completed,
+                    total,
+                ),
+            )
+            results_by_instance[instance_name][variant_name] = asdict(result)
+            logger.info(
+                "%s / %s: objective average %.1f (best %d, worst %d); "
+                "runtime average %.4f s",
                 instance_name,
-                run_number,
-                MULTI_START_RUNS,
-                completed,
-                best_cost,
-            ),
-        )
-        ils_result = ils.get_statistics(
-            MULTI_START_RUNS,
-            progress_callback=lambda completed, total: logger.info(
-                "%s / ILS runs: %d/%d", instance_name, completed, total
-            ),
-        )
-        logger.info(
-            "%s / ILS best objective: %d",
-            instance_name,
-            ils_result.min,
-        )
+                variant_name,
+                result.average,
+                result.min,
+                result.max,
+                result.average_time,
+            )
 
-        cycles, objectives = generate_local_optima(
-            distances,
-            costs,
-            count=GLOBAL_CONVEXITY_RUNS,
-            progress_callback=lambda completed, total: logger.info(
-                "%s / greedy local optima: %d/%d",
-                instance_name,
-                completed,
-                total,
-            ),
+    results_path = output_dir / "hybrid_results.json"
+    with results_path.open("w", encoding="utf-8") as results_file:
+        json.dump(
+            {
+                "runs": runs,
+                "time_limit_seconds": time_limit,
+                "population_size": 20,
+                "results": results_by_instance,
+            },
+            results_file,
+            indent=2,
         )
-        plot_global_convexity(
-            instance_name,
-            cycles,
-            objectives,
-            ils_result.best_cycle,
-            output_dir,
-        )
+        results_file.write("\n")
+    logger.info("Hybrid results saved to %s", results_path)
 
-    logger.info("Global convexity charts saved to %s", output_dir)
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the hybrid evolutionary algorithm on TSPA and TSPB."
+    )
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        required=True,
+        help="Per-run time budget in seconds (match the ILS/LNS experiment budget).",
+    )
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=HYBRID_RUNS,
+        help=f"Runs per algorithm variant and instance (default: {HYBRID_RUNS}).",
+    )
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
@@ -101,4 +122,5 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    run_experiment()
+    arguments = _parse_args()
+    run_experiment(arguments.time_limit, arguments.runs)
