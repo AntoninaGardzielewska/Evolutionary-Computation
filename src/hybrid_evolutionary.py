@@ -21,6 +21,11 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
         recombination_operator: RecombinationOperator,
         use_local_search: bool = True,
         population_size: int = 20,
+        diversity_threshold: float = 0.15,
+        use_diversity: bool = False,
+        use_guided_nodes: bool = False,
+        use_guided_joins: bool = False,
+        use_guided_common_subpaths: bool = False,
         rng: random.Random | None = None,
         progress_callback: Callable[[int, int, int], None] | None = None,
     ):
@@ -40,6 +45,8 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
             )
         if population_size < 2:
             raise ValueError("The population must contain at least two solutions")
+        if not 0 <= diversity_threshold <= 1:
+            raise ValueError("The diversity threshold must be between zero and one")
         if self.cycle_length < 2:
             raise ValueError("The evolutionary algorithm requires at least two nodes")
 
@@ -47,6 +54,10 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
         self.recombination_operator = recombination_operator
         self.use_local_search = use_local_search
         self.population_size = population_size
+        self.diversity_threshold = diversity_threshold
+        self.use_diversity = use_diversity
+        self.use_guided_nodes = use_guided_nodes or use_guided_common_subpaths
+        self.use_guided_joins = use_guided_joins or use_guided_common_subpaths
         self.rng = rng or random.Random()
         self.progress_callback = progress_callback
         self.repair_solver = Greedy2RegretCycle(distances, costs)
@@ -108,6 +119,12 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
             attempts += 1
             if key in seen:
                 continue
+            minimum_edge_difference = int(self.cycle_length * self.diversity_threshold)
+            if self.use_diversity and any(
+                self._edge_distance(cycle, member[0]) < minimum_edge_difference
+                for member in population
+            ):
+                continue
             seen.add(key)
             population.append((cycle, cycle_cost(self.distances, self.costs, cycle)))
 
@@ -132,9 +149,55 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
         first_nodes, second_nodes = set(first), set(second)
         common_nodes = first_nodes & second_nodes
         selected_nodes = set(common_nodes)
-        available = list((set(range(self.n)) - selected_nodes))
-        self.rng.shuffle(available)
-        selected_nodes.update(available[: self.cycle_length - len(selected_nodes)])
+        if not self.use_guided_nodes:
+            available = list(set(range(self.n)) - selected_nodes)
+            self.rng.shuffle(available)
+            selected_nodes.update(available[: self.cycle_length - len(selected_nodes)])
+        else:
+            missing_count = self.cycle_length - len(selected_nodes)
+            available = list(set(range(self.n)) - selected_nodes)
+            while missing_count > 0:
+                if not selected_nodes:
+                    selected_node = self.rng.choice(available)
+                    selected_nodes.add(selected_node)
+                    available.remove(selected_node)
+                    missing_count -= 1
+                    continue
+                candidate_count = min(10, len(available))
+                candidates = sorted(
+                    available,
+                    key=lambda node: (
+                        min(
+                            self.distances[node][selected] + self.costs[node]
+                            for selected in selected_nodes
+                        ),
+                        node,
+                    ),
+                )[:candidate_count]
+                selected_node = self.rng.choice(candidates)
+                selected_nodes.add(selected_node)
+                available.remove(selected_node)
+                missing_count -= 1
+
+        if not self.use_guided_joins:
+            common_edges = self._cycle_edges(first) & self._cycle_edges(second)
+            adjacency = {node: set() for node in selected_nodes}
+            for left, right in common_edges:
+                if left in selected_nodes and right in selected_nodes:
+                    adjacency[left].add(right)
+                    adjacency[right].add(left)
+            paths = self._subpaths(adjacency)
+            self.rng.shuffle(paths)
+            cycle = []
+            for path in paths:
+                if self.rng.randrange(2):
+                    path.reverse()
+                cycle.extend(path)
+            if len(cycle) != self.cycle_length or len(set(cycle)) != self.cycle_length:
+                raise RuntimeError(
+                    "Common-subpath recombination produced an invalid cycle"
+                )
+            return cycle
 
         common_edges = self._cycle_edges(first) & self._cycle_edges(second)
         adjacency = {node: set() for node in selected_nodes}
@@ -144,16 +207,62 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
                 adjacency[right].add(left)
 
         paths = self._subpaths(adjacency)
-        self.rng.shuffle(paths)
-        cycle: list[int] = []
-        for path in paths:
-            if self.rng.randrange(2):
-                path.reverse()
-            cycle.extend(path)
+        cycle = self._concatenate_paths(paths)
 
         if len(cycle) != self.cycle_length or len(set(cycle)) != self.cycle_length:
             raise RuntimeError("Common-subpath recombination produced an invalid cycle")
         return cycle
+
+    def _concatenate_paths(self, paths: list[list[int]]) -> list[int]:
+        if len(paths) == 1:
+            return list(paths[0])
+
+        best_cycle: list[int] | None = None
+        best_closure_cost = None
+        for _ in range(3):
+            remaining = [list(path) for path in paths]
+            current = remaining.pop(self.rng.randrange(len(remaining)))
+            if self.rng.randrange(2):
+                current.reverse()
+
+            while remaining:
+                candidates = []
+                for index, path in enumerate(remaining):
+                    for oriented_path in (path, list(reversed(path))):
+                        candidates.append(
+                            (
+                                self.distances[current[-1]][oriented_path[0]],
+                                "append",
+                                index,
+                                oriented_path,
+                            )
+                        )
+                        candidates.append(
+                            (
+                                self.distances[oriented_path[-1]][current[0]],
+                                "prepend",
+                                index,
+                                oriented_path,
+                            )
+                        )
+                candidates.sort(key=lambda candidate: (candidate[0], candidate[2]))
+                candidate_count = min(6, len(candidates))
+                selected = self.rng.choice(candidates[:candidate_count])
+                _, join_type, index, selected_path = selected
+                if join_type == "append":
+                    current.extend(selected_path)
+                else:
+                    current = selected_path + current
+                remaining.pop(index)
+
+            candidate_cost = cycle_cost(self.distances, self.costs, current)
+            if best_closure_cost is None or candidate_cost < best_closure_cost:
+                best_cycle = list(current)
+                best_closure_cost = candidate_cost
+
+        if best_cycle is None:
+            raise RuntimeError("Common-subpath recombination produced no cycle")
+        return best_cycle
 
     def _recombine_preserving_order(
         self, first: list[int], second: list[int]
@@ -176,6 +285,25 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
 
         objective = cycle_cost(self.distances, self.costs, cycle)
         if objective >= population[-1][1]:
+            return
+
+        if not self.use_diversity:
+            population.pop()
+            population.append((cycle, objective))
+            population.sort(key=lambda member: member[1])
+            return
+
+        minimum_edge_difference = int(self.cycle_length * self.diversity_threshold)
+        nearest_index = min(
+            range(len(population)),
+            key=lambda index: self._edge_distance(cycle, population[index][0]),
+        )
+        nearest_distance = self._edge_distance(cycle, population[nearest_index][0])
+        if nearest_distance < minimum_edge_difference:
+            if objective >= population[nearest_index][1]:
+                return
+            population[nearest_index] = (cycle, objective)
+            population.sort(key=lambda member: member[1])
             return
 
         population.pop()
@@ -254,3 +382,7 @@ class HybridEvolutionaryAlgorithm(BaseSolver):
         reverse_index = reversed_cycle.index(minimum)
         backward = reversed_cycle[reverse_index:] + reversed_cycle[:reverse_index]
         return tuple(min(forward, backward))
+
+    def _edge_distance(self, first: list[int], second: list[int]) -> int:
+        common_edges = self._cycle_edges(first) & self._cycle_edges(second)
+        return self.cycle_length - len(common_edges)
